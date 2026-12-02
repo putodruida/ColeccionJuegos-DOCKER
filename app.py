@@ -193,7 +193,7 @@ HTML_APP = """<!DOCTYPE html>
     --accent-red: #ff5555;
   }
   * { box-sizing: border-box; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
-  body { margin: 0; background: var(--bg-main); color: var(--fg-text); display: flex; flex-direction: column; min-height: 100vh; }
+  body {  margin: 0; background: var(--bg-main); color: var(--fg-text); display: flex; flex-direction: column; min-height: 100vh;  height: 100vh; overflow: hidden; }
 
   header { background: var(--bg-panel); padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #383a59; }
   .btn { border: none; border-radius: 5px; padding: 8px 14px; font-weight: bold; font-size: 13px; cursor: pointer; transition: opacity 0.15s; }
@@ -212,7 +212,7 @@ HTML_APP = """<!DOCTYPE html>
   nav label { color: #6272a4; font-weight: bold; font-size: 13px; }
   nav select { background: var(--bg-input); color: #fff; border: none; border-radius: 4px; padding: 6px 12px; font-weight: bold; font-size: 13px; min-width: 200px; }
 
-  main { flex: 1; padding: 20px; display: flex; flex-wrap: wrap; gap: 22px; align-content: flex-start; justify-content: center; }
+  main {  flex: 1; padding: 20px; display: flex; flex-wrap: wrap; gap: 22px; align-content: flex-start; justify-content: center;  overflow-y: auto; padding-bottom: 70px; }
   .empty-msg { color: #6272a4; font-size: 16px; margin-top: 80px; text-align: center; width: 100%; }
 
   .card { background: var(--bg-panel); width: 220px; height: 370px; border-radius: 6px; border: 1px solid var(--bg-input); padding: 10px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
@@ -224,7 +224,7 @@ HTML_APP = """<!DOCTYPE html>
   .card-btn { width: 100%; background: var(--accent-green); color: #282a36; font-weight: bold; font-size: 12px; border: none; border-radius: 4px; padding: 7px; cursor: pointer; }
   .card-btn:hover { background: #69ff94; }
 
-  footer { background: var(--bg-panel); padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid #383a59; }
+  footer {  background: var(--bg-panel); padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid #383a59;  position: fixed; bottom: 0; left: 0; right: 0; z-index: 50; }
 
   .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.72); z-index: 100; align-items: center; justify-content: center; padding: 15px; }
   .modal-backdrop.active { display: flex; }
