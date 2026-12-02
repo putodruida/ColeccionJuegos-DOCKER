@@ -255,6 +255,66 @@ HTML_APP = """<!DOCTYPE html>
   .cover-option { background: var(--bg-main); border: 2px solid var(--bg-input); border-radius: 6px; padding: 6px; text-align: center; cursor: pointer; }
   .cover-option:hover { border-color: var(--accent-green); }
   .cover-option img { width: 120px; height: 160px; object-fit: contain; }
+
+  /* Estilos adaptativos para móviles */
+  @media (max-width: 768px) {
+    header {
+      padding: 10px 12px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    .search-box {
+      width: 100%;
+    }
+    .search-box input {
+      width: 100%;
+    }
+    nav {
+      padding: 8px 12px;
+      flex-direction: column;
+      align-items: stretch;
+    }
+    nav select {
+      width: 100%;
+      min-width: unset;
+    }
+    main {
+      padding: 10px;
+      gap: 12px;
+      padding-bottom: 90px;
+    }
+    .card {
+      width: 100%;
+      max-width: 280px;
+      height: auto;
+      min-height: 360px;
+    }
+    footer {
+      padding: 10px 12px;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    footer button {
+      flex: 1;
+      padding: 10px 6px;
+      font-size: 12px;
+    }
+    .modal {
+      padding: 14px;
+      max-width: 100%;
+      max-height: 95vh;
+    }
+    .details-layout {
+      flex-direction: column;
+      align-items: center;
+    }
+    .details-left img {
+      width: 160px;
+      height: 200px;
+    }
+  }
+
 </style>
 </head>
 <body>
