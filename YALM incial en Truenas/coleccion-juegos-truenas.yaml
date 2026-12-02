@@ -1,0 +1,18 @@
+services:
+  coleccion-juegos:
+    build:
+      context: https://github.com/putodruida/ColeccionJuegos-DOCKER.git
+    container_name: coleccion-juegos
+    restart: unless-stopped
+    ports:
+      - "49215:49215"
+    environment:
+      - DATA_DIR=/data
+      - TZ=Europe/Madrid
+    volumes:
+      - coleccion-juegos-data:/data
+    command: ["python3", "app.py"]
+
+volumes:
+  coleccion-data:
+    name: coleccion-juegos-data

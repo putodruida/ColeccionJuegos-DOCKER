@@ -1,0 +1,19 @@
+services:
+  coleccion-juegos:
+    command: |
+      sh -c "apt-get update && apt-get install -y curl && 
+             curl -o /data/app.py https://raw.githubusercontent.com/putodruida/ColeccionJuegos-DOCKER/main/app.py && 
+             python3 /data/app.py"
+    container_name: coleccion-juegos
+    environment:
+      - DATA_DIR=/data
+      - TZ=Europe/Madrid
+    image: python:3.11-slim
+    ports:
+      - '49215:49215'
+    restart: unless-stopped
+    volumes:
+      - coleccion-juegos-data:/data
+volumes:
+  coleccion-juegos-data:
+    external: False
