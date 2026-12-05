@@ -449,6 +449,10 @@ const CAJAS = ["", "Plástico", "Steelbook", "Cartón", "Caja Cartuchos", "Caja 
 const PILA_PLATS = ["SNES", "Game Boy", "Game Boy Color", "Game Boy Advance", "GameBoy Advance"];
 const NULA_PLATS = ["DS", "3DS", "Switch", "Switch 2"];
 
+function normalizar(str) {
+  return (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 let todosLosJuegos = [];
 let plataformaActiva = "TODAS";
 let ticketBase64 = "";
@@ -521,6 +525,8 @@ function renderizarJuegos() {
 
   const soloIncompletos = document.getElementById('chk-incompletos').checked;
 
+  const filtroNorm = normalizar(filtro);
+
   let filtrados = todosLosJuegos.filter(j => {
     if (plataformaActiva === "Steelbook") {
       if (j.edicion !== 'Solo Steelbook') return false;
@@ -532,15 +538,15 @@ function renderizarJuegos() {
       if (j.completo) return false;
     }
 
-    if (filtro) {
+    if (filtroNorm) {
       if (/^\d+$/.test(filtro)) {
         return (j.codigo_barras || '').toLowerCase().includes(filtro);
       } else {
-        return (j.titulo || '').toLowerCase().includes(filtro) ||
-               (j.edicion || '').toLowerCase().includes(filtro) ||
-               (j.codigo || '').toLowerCase().includes(filtro) ||
-               (j.codigo_barras || '').toLowerCase().includes(filtro) ||
-               (j.tienda_ticket || '').toLowerCase().includes(filtro);
+        return normalizar(j.titulo).includes(filtroNorm) ||
+               normalizar(j.edicion).includes(filtroNorm) ||
+               normalizar(j.codigo).includes(filtroNorm) ||
+               normalizar(j.codigo_barras).includes(filtroNorm) ||
+               normalizar(j.tienda_ticket).includes(filtroNorm);
       }
     }
     return true;
