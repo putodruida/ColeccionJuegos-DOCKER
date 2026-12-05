@@ -535,7 +535,7 @@ function renderizarJuegos() {
     }
 
     if (soloIncompletos) {
-      if (j.completo) return false;
+      if (j.completo || j.edicion === 'Solo Steelbook') return false;
     }
 
     if (filtroNorm) {
