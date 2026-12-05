@@ -256,7 +256,94 @@ HTML_APP = """<!DOCTYPE html>
   .cover-option:hover { border-color: var(--accent-green); }
   .cover-option img { width: 120px; height: 160px; object-fit: contain; }
 
-  /* Estilos adaptativos para móviles */
+  .card-img img, .details-left img { cursor: zoom-in; }
+  #modal-foto { z-index: 200; background: rgba(0, 0, 0, 0.88); }
+  .foto-modal-box { position: relative; max-width: 94vw; max-height: 92vh; display: flex; align-items: center; justify-content: center; }
+  .foto-modal-box img { max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 8px; box-shadow: 0 12px 35px rgba(0, 0, 0, 0.8); background: var(--bg-main); }
+  .foto-modal-close { position: fixed; top: 16px; right: 20px; background: rgba(40, 42, 54, 0.85); border: 1px solid var(--bg-input); border-radius: 50%; width: 38px; height: 38px; color: #fff; font-size: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 210; }
+  .foto-modal-close:hover { background: var(--accent-red); }
+
+  /* Estilos adaptativos para móviles y tablets */
+  @media (max-width: 1024px), (pointer: coarse) {
+    body {
+      height: 100dvh;
+      min-height: 100dvh;
+    }
+    header {
+      padding: 10px 12px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    .total-counter {
+      text-align: center;
+    }
+    .search-box {
+      width: 100%;
+      flex-wrap: wrap;
+    }
+    .search-box input[type="text"] {
+      flex: 1;
+      min-width: 140px;
+      width: 100%;
+      font-size: 16px;
+    }
+    nav {
+      padding: 8px 12px;
+      flex-direction: column;
+      align-items: stretch;
+    }
+    nav select {
+      width: 100%;
+      min-width: unset;
+      font-size: 16px;
+    }
+    main {
+      padding: 12px;
+      gap: 14px;
+      padding-bottom: 95px;
+    }
+    .card {
+      width: calc(50% - 10px);
+      max-width: 280px;
+      height: auto;
+      min-height: 350px;
+    }
+    footer {
+      padding: 10px 12px;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    footer button {
+      flex: 1;
+      padding: 10px 6px;
+      font-size: 12px;
+    }
+    .modal {
+      padding: 14px;
+      max-width: 100%;
+      max-height: 92dvh;
+    }
+    .form-group input, .form-group select {
+      font-size: 16px;
+    }
+    .details-layout {
+      flex-direction: column;
+      align-items: center;
+    }
+    .details-left img {
+      width: 160px;
+      height: 200px;
+    }
+  }
+  @media (max-width: 480px) {
+    .card {
+      width: 100%;
+      max-width: 320px;
+    }
+  }
+
+  /* Bloque original conservado para compatibilidad */
   @media (max-width: 768px) {
     header {
       padding: 10px 12px;
@@ -442,6 +529,13 @@ HTML_APP = """<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal-backdrop" id="modal-foto" onclick="if(event.target === this) cerrarModal('modal-foto')">
+  <button class="foto-modal-close" onclick="cerrarModal('modal-foto')">✕</button>
+  <div class="foto-modal-box">
+    <img id="foto-ampliada" src="" alt="Carátula ampliada">
+  </div>
+</div>
+
 <script>
 const PLATAFORMAS = ["", "XBOX", "XBOX 360", "XBOX ONE", "XBOX SERIES", "PC", "PS1", "PS2", "PS3", "PS4", "PS5", "PSP", "SNES", "GAME CUBE", "Wii", "Switch", "Switch 2", "Game Boy", "Game Boy Color", "GameBoy Advance", "DS", "3DS", "Other"];
 const EDICIONES = ["", "Ed. Coleccionista", "Ed. Especial", "Ed. Estándar", "Solo Cartucho", "Solo Steelbook"];
@@ -561,7 +655,7 @@ function renderizarJuegos() {
     let imgHtml = `<span>Sin Carátula</span>`;
     if (j.imagen_url) {
       const src = j.imagen_url.startsWith('http') ? j.imagen_url : '/' + j.imagen_url;
-      imgHtml = `<img src="${src}" onerror="this.parentElement.innerHTML='<span>Sin Carátula</span>'">`;
+      imgHtml = `<img src="${src}" onclick="event.stopPropagation(); ampliarFoto('${src}')" onerror="this.parentElement.innerHTML='<span>Sin Carátula</span>'">`;
     }
 
     let estadoHtml = '';
@@ -593,7 +687,7 @@ function verDetalles(id) {
   if (!j) return;
 
   const src = j.imagen_url ? (j.imagen_url.startsWith('http') ? j.imagen_url : '/' + j.imagen_url) : '';
-  const imgTag = src ? `<img src="${src}">` : `<div style="width:190px;height:230px;background:#44475a;margin:0 auto;display:flex;align-items:center;justify-content:center;">Sin Imagen</div>`;
+  const imgTag = src ? `<img src="${src}" onclick="ampliarFoto('${src}')">` : `<div style="width:190px;height:230px;background:#44475a;margin:0 auto;display:flex;align-items:center;justify-content:center;">Sin Imagen</div>`;
 
   let extraHtml = '';
   if (j.discos) {
@@ -939,11 +1033,21 @@ function importarRespaldo(input) {
   reader.readAsDataURL(file);
 }
 
+function ampliarFoto(src) {
+  if (!src) return;
+  document.getElementById('foto-ampliada').src = src;
+  abrirModal('modal-foto');
+}
+
 function abrirModal(id) { document.getElementById(id).classList.add('active'); }
 function cerrarModal(id) { document.getElementById(id).classList.remove('active'); }
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (document.getElementById('modal-foto').classList.contains('active')) {
+      cerrarModal('modal-foto');
+      return;
+    }
     const modalesAbiertos = ['modal-portadas', 'modal-form', 'modal-detalles'].some(id => document.getElementById(id).classList.contains('active'));
     if (modalesAbiertos) {
       ['modal-portadas', 'modal-form', 'modal-detalles'].forEach(cerrarModal);
