@@ -323,6 +323,9 @@ HTML_APP = """<!DOCTYPE html>
   <button class="btn btn-green" onclick="abrirModalFormulario()">+ Añadir Juego</button>
   <div class="total-counter" id="lbl-total">Juegos Totales: 0</div>
   <div class="search-box">
+    <label style="display:flex; align-items:center; gap:5px; color:var(--accent-orange); font-weight:bold; font-size:13px; cursor:pointer; margin-right:10px;">
+      <input type="checkbox" id="chk-incompletos" onchange="filtrarJuegos()" style="width:auto; cursor:pointer;"> Incompletos
+    </label>
     <span>🔍 Buscar:</span>
     <input type="text" id="input-buscar" placeholder="Texto o código de barras..." oninput="filtrarJuegos()">
   </div>
@@ -389,6 +392,7 @@ HTML_APP = """<!DOCTYPE html>
           <input type="text" id="f-discos" value="1">
           <select id="f-pila" style="display:none">
             <option value="">Seleccionar...</option>
+            <option value="CR2032">CR2032</option>
             <option value="CR2025">CR2025</option>
             <option value="CR1616">CR1616</option>
             <option value="No">No</option>
@@ -515,11 +519,17 @@ function renderizarJuegos() {
     lblTotal.textContent = `Juegos ${plataformaActiva}: ${cnt}`;
   }
 
+  const soloIncompletos = document.getElementById('chk-incompletos').checked;
+
   let filtrados = todosLosJuegos.filter(j => {
     if (plataformaActiva === "Steelbook") {
       if (j.edicion !== 'Solo Steelbook') return false;
     } else if (plataformaActiva !== "TODAS") {
       if (j.plataforma !== plataformaActiva) return false;
+    }
+
+    if (soloIncompletos) {
+      if (j.completo) return false;
     }
 
     if (filtro) {
@@ -674,7 +684,7 @@ function abrirModalFormulario(id = null) {
     document.getElementById('form-titulo-modal').textContent = "Añadir Nuevo Juego";
     document.getElementById('f-id').value = "";
     document.getElementById('f-titulo').value = "";
-    document.getElementById('f-plataforma').value = "";
+    document.getElementById('f-plataforma').value = (plataformaActiva !== "TODAS" && plataformaActiva !== "Steelbook") ? plataformaActiva : "";
     document.getElementById('f-edicion').value = "";
     document.getElementById('f-codigo').value = "";
     document.getElementById('f-barras').value = "";
@@ -928,7 +938,16 @@ function cerrarModal(id) { document.getElementById(id).classList.remove('active'
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    ['modal-portadas', 'modal-form', 'modal-detalles'].forEach(cerrarModal);
+    const modalesAbiertos = ['modal-portadas', 'modal-form', 'modal-detalles'].some(id => document.getElementById(id).classList.contains('active'));
+    if (modalesAbiertos) {
+      ['modal-portadas', 'modal-form', 'modal-detalles'].forEach(cerrarModal);
+    } else {
+      const inpBuscar = document.getElementById('input-buscar');
+      if (inpBuscar && inpBuscar.value !== '') {
+        inpBuscar.value = '';
+        filtrarJuegos();
+      }
+    }
   }
 });
 
