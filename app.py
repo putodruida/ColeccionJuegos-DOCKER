@@ -698,14 +698,14 @@ function verDetalles(id) {
     extraHtml += `<div class="detail-item">CAJA: ${j.tipo_caja}</div>`;
   }
   if (j.codigo) {
-    extraHtml += `<div class="detail-item" style="color:#8be9fd">CÓDIGO DE JUEGO: ${j.codigo}</div>`;
+    extraHtml += `<div class="detail-item" style="color:#8be9fd">CÓDIGO DE JUEGO: ${j.codigo} <span class="icon-action" data-copy="${j.codigo.replace(/"/g, '&quot;')}" onclick="copiarTexto(this.dataset.copy, this)">📋</span></div>`;
   }
   if (j.codigo_barras) {
-    extraHtml += `<div class="detail-item" style="color:#50fa7b">CÓDIGO DE BARRAS: ${j.codigo_barras} <span class="icon-action" onclick="copiarTexto('${j.codigo_barras}', this)">📋</span></div>`;
+    extraHtml += `<div class="detail-item" style="color:#50fa7b">CÓDIGO DE BARRAS: ${j.codigo_barras} <span class="icon-action" data-copy="${j.codigo_barras.replace(/"/g, '&quot;')}" onclick="copiarTexto(this.dataset.copy, this)">📋</span></div>`;
   }
   if (j.tienda_ticket || j.ticket_archivo) {
     const txtTienda = j.tienda_ticket ? `TIENDA / TICKET: ${j.tienda_ticket}` : `TICKET ASOCIADO:`;
-    const btnCopiar = j.tienda_ticket ? `<span class="icon-action" onclick="copiarTexto('${j.tienda_ticket}', this)">📋</span>` : '';
+    const btnCopiar = j.tienda_ticket ? `<span class="icon-action" data-copy="${j.tienda_ticket.replace(/"/g, '&quot;')}" onclick="copiarTexto(this.dataset.copy, this)">📋</span>` : '';
     const btnDescargar = j.ticket_archivo ? `<a href="/${j.ticket_archivo}" download style="text-decoration:none; color:#8be9fd; margin-left:6px; cursor:default;">📥</a>` : '';
     extraHtml += `<div class="detail-item" style="color:#50fa7b">${txtTienda} ${btnCopiar} ${btnDescargar}</div>`;
   }
@@ -739,12 +739,30 @@ function verDetalles(id) {
 }
 
 function copiarTexto(texto, el) {
-  navigator.clipboard.writeText(texto);
-  const toast = document.createElement('span');
-  toast.className = 'copied-toast';
-  toast.textContent = '¡Copiado!';
-  el.after(toast);
-  setTimeout(() => toast.remove(), 1200);
+  const mostrarToast = () => {
+    const toast = document.createElement('span');
+    toast.className = 'copied-toast';
+    toast.textContent = '¡Copiado!';
+    el.after(toast);
+    setTimeout(() => toast.remove(), 1200);
+  };
+  const fallbackCopiar = () => {
+    const ta = document.createElement('textarea');
+    ta.value = texto;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    mostrarToast();
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(texto).then(mostrarToast).catch(fallbackCopiar);
+  } else {
+    fallbackCopiar();
+  }
 }
 
 function abrirModalFormulario(id = null) {
