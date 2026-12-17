@@ -13,6 +13,13 @@ import zipfile
 import io
 import base64
 import socket
+import secrets
+import hmac
+import time
+from http import cookies
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 BASE_DIR = os.environ.get("DATA_DIR", os.path.dirname(os.path.abspath(__file__)))
 DB_FILE = os.path.join(BASE_DIR, "juegos_coleccion.db")
@@ -28,6 +35,154 @@ HEADERS_WEB = {
 
 def obtener_puerto_libre(puerto_inicial=49215):
     return 49215
+
+
+USUARIOS_ENC_FILE = os.path.join(BASE_DIR, "usuarios.enc")
+KEY_FILE = os.path.join(BASE_DIR, ".usuarios.key")
+SESSION_SECRET_FILE = os.path.join(BASE_DIR, ".session.secret")
+SESSIONS = {}
+SESSION_TTL = 60 * 60 * 24 * 7
+
+def _get_or_create_key_bytes(path_file, length=32):
+    if os.path.exists(path_file):
+        with open(path_file, "rb") as f:
+            data = f.read()
+            if len(data) >= length:
+                return data[:length]
+    raw = secrets.token_bytes(length)
+    with open(path_file, "wb") as f:
+        f.write(raw)
+    try:
+        os.chmod(path_file, 0o600)
+    except Exception:
+        pass
+    return raw
+
+def _get_fernet():
+    master = _get_or_create_key_bytes(KEY_FILE, 32)
+    salt = b"coleccion_juegos_usuarios_salt_v1"
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=200000,
+    )
+    key = base64.urlsafe_b64encode(kdf.derive(master))
+    return Fernet(key)
+
+def _get_session_secret():
+    return _get_or_create_key_bytes(SESSION_SECRET_FILE, 32)
+
+def cargar_usuarios_cifrados():
+    if not os.path.exists(USUARIOS_ENC_FILE):
+        return {"next_id": 1, "users": []}
+    try:
+        with open(USUARIOS_ENC_FILE, "rb") as f:
+            token = f.read()
+        if not token:
+            return {"next_id": 1, "users": []}
+        fernet = _get_fernet()
+        plain = fernet.decrypt(token)
+        data = json.loads(plain.decode("utf-8"))
+        if not isinstance(data, dict) or "users" not in data:
+            return {"next_id": 1, "users": []}
+        return data
+    except Exception:
+        return {"next_id": 1, "users": []}
+
+def guardar_usuarios_cifrados(data):
+    fernet = _get_fernet()
+    plain = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    token = fernet.encrypt(plain)
+    with open(USUARIOS_ENC_FILE, "wb") as f:
+        f.write(token)
+    try:
+        os.chmod(USUARIOS_ENC_FILE, 0o600)
+    except Exception:
+        pass
+
+def hash_password(password, salt_hex=None):
+    if not salt_hex:
+        salt_hex = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 200000)
+    return salt_hex, dk.hex()
+
+def verificar_password(password, salt_hex, expected_hex):
+    if not salt_hex or not expected_hex:
+        return False
+    _, actual_hex = hash_password(password, salt_hex)
+    return hmac.compare_digest(actual_hex, expected_hex)
+
+def crear_sesion(user):
+    sid = secrets.token_urlsafe(32)
+    exp = time.time() + SESSION_TTL
+    payload = f"{sid}.{int(exp)}"
+    sig = hmac.new(_get_session_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    cookie_val = f"{payload}.{sig}"
+    SESSIONS[sid] = {
+        "user_id": user["id"],
+        "username": user["username"],
+        "is_admin": bool(user.get("is_admin", False)),
+        "exp": exp
+    }
+    return cookie_val
+
+def obtener_sesion_desde_headers(headers):
+    cookie_header = headers.get("Cookie", "")
+    if not cookie_header:
+        return None
+    c = cookies.SimpleCookie()
+    try:
+        c.load(cookie_header)
+    except Exception:
+        return None
+    morsel = c.get("coleccion_session")
+    if not morsel:
+        return None
+    parts = morsel.value.split(".")
+    if len(parts) != 3:
+        return None
+    sid, exp_str, sig = parts
+    try:
+        exp_int = int(exp_str)
+    except ValueError:
+        return None
+    if time.time() > exp_int:
+        SESSIONS.pop(sid, None)
+        return None
+    payload = f"{sid}.{exp_int}"
+    expected_sig = hmac.new(_get_session_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    sess = SESSIONS.get(sid)
+    if not sess or time.time() > sess["exp"]:
+        SESSIONS.pop(sid, None)
+        return None
+    data = cargar_usuarios_cifrados()
+    u = next((x for x in data.get("users", []) if x["id"] == sess["user_id"]), None)
+    if not u:
+        return None
+    return {
+        "user_id": u["id"],
+        "username": u["username"],
+        "is_admin": bool(u.get("is_admin", False))
+    }
+
+def destruir_sesion_desde_headers(headers):
+    cookie_header = headers.get("Cookie", "")
+    if not cookie_header:
+        return
+    c = cookies.SimpleCookie()
+    try:
+        c.load(cookie_header)
+    except Exception:
+        return
+    morsel = c.get("coleccion_session")
+    if not morsel:
+        return
+    parts = morsel.value.split(".")
+    if len(parts) >= 1:
+        SESSIONS.pop(parts[0], None)
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
@@ -49,13 +204,15 @@ def init_db():
             tipo_caja TEXT
         )
     """)
-    for col, tipo in [("codigo_barras", "TEXT"), ("ticket_archivo", "TEXT"), ("discos", "TEXT"), ("tipo_caja", "TEXT")]:
+    for col, tipo in [("codigo_barras", "TEXT"), ("ticket_archivo", "TEXT"), ("discos", "TEXT"), ("tipo_caja", "TEXT"), ("user_id", "INTEGER")]:
         try:
             c.execute(f"ALTER TABLE juegos ADD COLUMN {col} {tipo}")
         except Exception:
             pass
     conn.commit()
     conn.close()
+    if not os.path.exists(USUARIOS_ENC_FILE):
+        guardar_usuarios_cifrados({"next_id": 1, "users": []})
 
 def guardar_base64_local(data_url, carpeta_destino, nombre_original="archivo.bin"):
     if not data_url:
@@ -357,6 +514,18 @@ HTML_APP = """<!DOCTYPE html>
     }
   }
 
+  .auth-backdrop { display: none; position: fixed; inset: 0; background: var(--bg-main); z-index: 500; align-items: center; justify-content: center; padding: 16px; }
+  .auth-backdrop.active { display: flex; }
+  .auth-card { background: var(--bg-panel); border: 1px solid var(--bg-input); border-radius: 10px; padding: 24px; width: 100%; max-width: 420px; box-shadow: 0 12px 35px rgba(0,0,0,0.75); }
+  .auth-card h2 { margin: 0 0 8px 0; color: var(--accent-pink); font-size: 20px; text-align: center; }
+  .auth-sub { color: var(--accent-cyan); font-size: 12px; text-align: center; margin-bottom: 16px; line-height: 1.4; }
+  .auth-err { color: var(--accent-red); font-size: 12px; font-weight: bold; margin-bottom: 10px; min-height: 16px; text-align: center; }
+  .user-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+  .user-badge { background: var(--bg-input); color: var(--accent-cyan); padding: 5px 10px; border-radius: 4px; font-weight: bold; }
+  .users-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  .users-table th, .users-table td { border-bottom: 1px solid var(--bg-input); padding: 8px 6px; text-align: left; }
+  .users-table th { color: var(--accent-purple); }
+
   /* Bloque original conservado para compatibilidad */
   @media (max-width: 768px) {
     header {
@@ -433,9 +602,16 @@ HTML_APP = """<!DOCTYPE html>
   </div>
 </header>
 
-<nav>
-  <label for="select-consola">Consola:</label>
-  <select id="select-consola" onchange="cambiarPlataforma()"></select>
+<nav style="justify-content: space-between; flex-wrap: wrap;">
+  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+    <label for="select-consola">Consola:</label>
+    <select id="select-consola" onchange="cambiarPlataforma()"></select>
+  </div>
+  <div class="user-bar" id="user-bar">
+    <span class="user-badge" id="lbl-usuario-actual">Usuario</span>
+    <button type="button" class="btn btn-cyan" id="btn-gestion-usuarios" style="display:none; padding:6px 10px; font-size:12px;" onclick="abrirModalUsuarios()">👥 Usuarios</button>
+    <button type="button" class="btn btn-red" style="padding:6px 10px; font-size:12px;" onclick="cerrarSesion()">Salir</button>
+  </div>
 </nav>
 
 <main id="grid-juegos"></main>
@@ -568,6 +744,56 @@ HTML_APP = """<!DOCTYPE html>
   </div>
 </div>
 
+<div class="auth-backdrop" id="modal-auth">
+  <div class="auth-card">
+    <h2 id="auth-titulo">Iniciar Sesión</h2>
+    <div class="auth-sub" id="auth-subtitulo">Introduce tus credenciales para acceder a tu colección privada.</div>
+    <div class="auth-err" id="auth-error"></div>
+    <div class="form-group">
+      <label>Usuario:</label>
+      <input type="text" id="auth-usuario" autocomplete="username" onkeydown="if(event.key==='Enter') enviarAuth()">
+    </div>
+    <div class="form-group">
+      <label>Contraseña:</label>
+      <input type="password" id="auth-password" autocomplete="current-password" onkeydown="if(event.key==='Enter') enviarAuth()">
+    </div>
+    <button type="button" class="btn btn-green" style="width:100%; padding:10px; margin-top:6px;" id="btn-auth-submit" onclick="enviarAuth()">Entrar</button>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-usuarios">
+  <div class="modal">
+    <button class="modal-close" onclick="cerrarModal('modal-usuarios')">✕</button>
+    <h2>Gestión de Usuarios (Administrador)</h2>
+    <div class="form-cols">
+      <div class="form-group">
+        <label>Nuevo Usuario:</label>
+        <input type="text" id="nu-username" placeholder="Nombre de usuario">
+      </div>
+      <div class="form-group">
+        <label>Contraseña:</label>
+        <input type="password" id="nu-password" placeholder="Contraseña">
+      </div>
+    </div>
+    <div class="checkbox-row" style="justify-content:flex-start; margin: 6px 0 12px 0;">
+      <input type="checkbox" id="nu-admin">
+      <label for="nu-admin">Otorgar privilegios de Administrador</label>
+    </div>
+    <button type="button" class="btn btn-green" style="width:100%;" onclick="crearUsuarioAdmin()">+ Crear Usuario</button>
+    <div id="usuarios-msg" style="margin-top:8px; font-size:12px; color:var(--accent-cyan);"></div>
+    <table class="users-table">
+      <thead>
+        <tr>
+          <th>Usuario</th>
+          <th>Rol</th>
+          <th>Acciones</th>
+        </tr>
+      </thead>
+      <tbody id="lista-usuarios-body"></tbody>
+    </table>
+  </div>
+</div>
+
 <script>
 const PLATAFORMAS = ["", "XBOX", "XBOX 360", "XBOX ONE", "XBOX SERIES", "PC", "PS1", "PS2", "PS3", "PS4", "PS5", "PSP", "SNES", "GAME CUBE", "Wii", "Switch", "Switch 2", "Game Boy", "Game Boy Color", "GameBoy Advance", "DS", "3DS", "Other"];
 const EDICIONES = ["", "Ed. Coleccionista", "Ed. Especial", "Ed. Estándar", "Solo Cartucho", "Solo Steelbook"];
@@ -595,8 +821,182 @@ rellenarSelect('f-plataforma', PLATAFORMAS);
 rellenarSelect('f-edicion', EDICIONES);
 rellenarSelect('f-caja', CAJAS);
 
+let usuarioActual = null;
+let modoSetupAdmin = false;
+
+async function verificarEstadoAuth() {
+  const res = await fetch('/api/auth/status');
+  const data = await res.json();
+  if (!data.authenticated) {
+    usuarioActual = null;
+    modoSetupAdmin = !!data.needs_admin_setup;
+    mostrarPantallaAuth(modoSetupAdmin);
+    return false;
+  }
+  usuarioActual = data.user;
+  ocultarPantallaAuth();
+  actualizarBarraUsuario();
+  return true;
+}
+
+function mostrarPantallaAuth(esSetup) {
+  document.getElementById('auth-error').textContent = '';
+  document.getElementById('auth-usuario').value = '';
+  document.getElementById('auth-password').value = '';
+  if (esSetup) {
+    document.getElementById('auth-titulo').textContent = 'Crear Usuario Administrador';
+    document.getElementById('auth-subtitulo').textContent = 'Primer inicio detectado. Crea la cuenta de administrador con control total.';
+    document.getElementById('btn-auth-submit').textContent = 'Crear Administrador y Entrar';
+  } else {
+    document.getElementById('auth-titulo').textContent = 'Iniciar Sesión';
+    document.getElementById('auth-subtitulo').textContent = 'Acceso restringido. Introduce un usuario registrado.';
+    document.getElementById('btn-auth-submit').textContent = 'Entrar';
+  }
+  document.getElementById('modal-auth').classList.add('active');
+}
+
+function ocultarPantallaAuth() {
+  document.getElementById('modal-auth').classList.remove('active');
+}
+
+async function enviarAuth() {
+  const username = document.getElementById('auth-usuario').value.trim();
+  const password = document.getElementById('auth-password').value;
+  const errEl = document.getElementById('auth-error');
+  errEl.textContent = '';
+  if (!username || !password) {
+    errEl.textContent = 'Introduce usuario y contraseña.';
+    return;
+  }
+  const endpoint = modoSetupAdmin ? '/api/auth/setup_admin' : '/api/auth/login';
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username, password})
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    errEl.textContent = data.error || 'Credenciales no válidas.';
+    return;
+  }
+  usuarioActual = data.user;
+  modoSetupAdmin = false;
+  ocultarPantallaAuth();
+  actualizarBarraUsuario();
+  cargarDatos();
+}
+
+async function cerrarSesion() {
+  await fetch('/api/auth/logout', {method: 'POST'});
+  todosLosJuegos = [];
+  usuarioActual = null;
+  document.getElementById('grid-juegos').innerHTML = '';
+  verificarEstadoAuth();
+}
+
+function actualizarBarraUsuario() {
+  if (!usuarioActual) return;
+  const rolTxt = usuarioActual.is_admin ? 'Admin' : 'Usuario';
+  document.getElementById('lbl-usuario-actual').textContent = `${usuarioActual.username} (${rolTxt})`;
+  document.getElementById('btn-gestion-usuarios').style.display = usuarioActual.is_admin ? 'inline-block' : 'none';
+}
+
+async function abrirModalUsuarios() {
+  document.getElementById('usuarios-msg').textContent = '';
+  document.getElementById('nu-username').value = '';
+  document.getElementById('nu-password').value = '';
+  document.getElementById('nu-admin').checked = false;
+  abrirModal('modal-usuarios');
+  await cargarListaUsuarios();
+}
+
+async function cargarListaUsuarios() {
+  const res = await fetch('/api/usuarios');
+  if (res.status === 401) { verificarEstadoAuth(); return; }
+  const data = await res.json();
+  const tbody = document.getElementById('lista-usuarios-body');
+  if (!data.users) {
+    tbody.innerHTML = '';
+    return;
+  }
+  tbody.innerHTML = data.users.map(u => {
+    const esYo = usuarioActual && u.id === usuarioActual.id;
+    const btnPriv = `<button type="button" class="btn btn-cyan" style="padding:4px 8px; font-size:11px;" onclick="toggleAdminUsuario(${u.id}, ${!u.is_admin})">${u.is_admin ? 'Quitar Admin' : 'Hacer Admin'}</button>`;
+    const btnDel = esYo ? '' : `<button type="button" class="btn btn-red" style="padding:4px 8px; font-size:11px; margin-left:4px;" onclick="eliminarUsuario(${u.id})">Borrar</button>`;
+    return `
+      <tr>
+        <td><strong>${u.username}</strong>${esYo ? ' (tú)' : ''}</td>
+        <td>${u.is_admin ? '<span style="color:var(--accent-green);font-weight:bold;">Administrador</span>' : 'Estándar'}</td>
+        <td>${btnPriv}${btnDel}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function crearUsuarioAdmin() {
+  const username = document.getElementById('nu-username').value.trim();
+  const password = document.getElementById('nu-password').value;
+  const is_admin = document.getElementById('nu-admin').checked;
+  const msgEl = document.getElementById('usuarios-msg');
+  msgEl.textContent = '';
+  if (!username || !password) {
+    msgEl.textContent = 'Completa usuario y contraseña.';
+    return;
+  }
+  const res = await fetch('/api/usuarios', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username, password, is_admin})
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    msgEl.textContent = data.error || 'No se pudo crear el usuario.';
+    return;
+  }
+  document.getElementById('nu-username').value = '';
+  document.getElementById('nu-password').value = '';
+  document.getElementById('nu-admin').checked = false;
+  msgEl.textContent = 'Usuario creado correctamente.';
+  await cargarListaUsuarios();
+}
+
+async function toggleAdminUsuario(id, makeAdmin) {
+  const res = await fetch('/api/usuarios/privilegios', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id, is_admin: makeAdmin})
+  });
+  const data = await res.json();
+  if (data.ok) {
+    if (usuarioActual && usuarioActual.id === id) {
+      usuarioActual.is_admin = !!makeAdmin;
+      actualizarBarraUsuario();
+    }
+    await cargarListaUsuarios();
+  }
+}
+
+async function eliminarUsuario(id) {
+  if (!confirm("¿Eliminar este usuario y toda su biblioteca?")) return;
+  const res = await fetch('/api/usuarios/eliminar', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id})
+  });
+  const data = await res.json();
+  if (data.ok) {
+    await cargarListaUsuarios();
+  }
+}
+
 async function cargarDatos() {
+  const ok = await verificarEstadoAuth();
+  if (!ok) return;
   const res = await fetch('/api/juegos');
+  if (res.status === 401) {
+    verificarEstadoAuth();
+    return;
+  }
   todosLosJuegos = await res.json();
   actualizarSelectorConsolas();
   renderizarJuegos();
@@ -1228,9 +1628,29 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_json_with_cookie(self, data, cookie_val, status=200):
+        raw = json.dumps(data).encode('utf-8')
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if cookie_val:
+            self.send_header("Set-Cookie", f"coleccion_session={cookie_val}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL}")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if path == '/api/auth/status':
+            udata = cargar_usuarios_cifrados()
+            has_users = len(udata.get("users", [])) > 0
+            sess = obtener_sesion_desde_headers(self.headers)
+            if sess:
+                self._send_json({"authenticated": True, "needs_admin_setup": False, "user": sess})
+            else:
+                self._send_json({"authenticated": False, "needs_admin_setup": not has_users, "user": None})
+            return
 
         if path == '/':
             raw = HTML_APP.encode('utf-8')
@@ -1239,28 +1659,56 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            return
+
+        sess = obtener_sesion_desde_headers(self.headers)
+        if not sess:
+            self._send_json({"error": "No autorizado"}, 401)
+            return
+
+        uid = sess["user_id"]
+
+        if path == '/api/usuarios':
+            if not sess.get("is_admin"):
+                self._send_json({"error": "Acceso denegado"}, 403)
+                return
+            udata = cargar_usuarios_cifrados()
+            safe_users = [
+                {"id": u["id"], "username": u["username"], "is_admin": bool(u.get("is_admin", False))}
+                for u in udata.get("users", [])
+            ]
+            self._send_json({"users": safe_users})
 
         elif path == '/api/juegos':
             conn = sqlite3.connect(DB_FILE)
             conn.row_factory = sqlite3.Row
             c = conn.cursor()
-            c.execute("SELECT * FROM juegos ORDER BY id DESC")
+            c.execute("SELECT * FROM juegos WHERE user_id = ? ORDER BY id DESC", (uid,))
             rows = [dict(r) for r in c.fetchall()]
             conn.close()
             self._send_json(rows)
 
         elif path == '/api/exportar':
+            conn = sqlite3.connect(DB_FILE)
+            conn.row_factory = sqlite3.Row
+            c = conn.cursor()
+            c.execute("SELECT * FROM juegos WHERE user_id = ? ORDER BY id DESC", (uid,))
+            user_games = [dict(r) for r in c.fetchall()]
+            conn.close()
+
             mem_zip = io.BytesIO()
             with zipfile.ZipFile(mem_zip, 'w', zipfile.ZIP_DEFLATED) as zipf:
-                if os.path.exists(DB_FILE):
-                    zipf.write(DB_FILE, os.path.basename(DB_FILE))
-                for carpeta in [CARATULAS_DIR, TICKETS_DIR]:
-                    if os.path.exists(carpeta):
-                        for r_dir, _, files in os.walk(carpeta):
-                            for f in files:
-                                abs_p = os.path.join(r_dir, f)
-                                rel_p = os.path.relpath(abs_p, BASE_DIR)
-                                zipf.write(abs_p, rel_p)
+                zipf.writestr("juegos_usuario.json", json.dumps(user_games, ensure_ascii=False, indent=2))
+                for g in user_games:
+                    for col in ("imagen_url", "ticket_archivo"):
+                        rel_f = g.get(col)
+                        if rel_f and not rel_f.startswith("http"):
+                            abs_p = os.path.join(BASE_DIR, rel_f)
+                            if os.path.exists(abs_p) and os.path.isfile(abs_p):
+                                try:
+                                    zipf.write(abs_p, rel_f)
+                                except Exception:
+                                    pass
             mem_zip.seek(0)
             data_bytes = mem_zip.read()
             self.send_response(200)
@@ -1272,7 +1720,19 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
 
         elif path.startswith('/caratulas/') or path.startswith('/tickets/'):
             rel = path.lstrip('/')
-            abs_p = os.path.join(BASE_DIR, rel)
+            abs_p = os.path.abspath(os.path.join(BASE_DIR, rel))
+            base_abs = os.path.abspath(BASE_DIR)
+            if not abs_p.startswith(base_abs + os.sep):
+                self.send_error(403)
+                return
+            conn = sqlite3.connect(DB_FILE)
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) FROM juegos WHERE user_id = ? AND (imagen_url = ? OR ticket_archivo = ?)", (uid, rel, rel))
+            owned = c.fetchone()[0] > 0
+            conn.close()
+            if not owned:
+                self.send_error(403)
+                return
             if os.path.exists(abs_p) and os.path.isfile(abs_p):
                 with open(abs_p, 'rb') as f:
                     content = f.read()
@@ -1297,7 +1757,135 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
         data = json.loads(body)
         path = urllib.parse.urlparse(self.path).path
 
-        if path == '/api/buscar_portada':
+        if path == '/api/auth/setup_admin':
+            udata = cargar_usuarios_cifrados()
+            if len(udata.get("users", [])) > 0:
+                self._send_json({"ok": False, "error": "Ya existe un usuario administrador."}, 400)
+                return
+            username = (data.get("username") or "").strip()
+            password = data.get("password") or ""
+            if not username or not password:
+                self._send_json({"ok": False, "error": "Usuario y contraseña obligatorios."}, 400)
+                return
+            salt_hex, pw_hash = hash_password(password)
+            new_u = {
+                "id": udata.get("next_id", 1),
+                "username": username,
+                "salt": salt_hex,
+                "password_hash": pw_hash,
+                "is_admin": True
+            }
+            udata["next_id"] = new_u["id"] + 1
+            udata["users"].append(new_u)
+            guardar_usuarios_cifrados(udata)
+            cookie_val = crear_sesion(new_u)
+            self._send_json_with_cookie({
+                "ok": True,
+                "user": {"user_id": new_u["id"], "username": new_u["username"], "is_admin": True}
+            }, cookie_val)
+            return
+
+        if path == '/api/auth/login':
+            username = (data.get("username") or "").strip()
+            password = data.get("password") or ""
+            udata = cargar_usuarios_cifrados()
+            u = next((x for x in udata.get("users", []) if x["username"].lower() == username.lower()), None)
+            if not u or not verificar_password(password, u.get("salt", ""), u.get("password_hash", "")):
+                self._send_json({"ok": False, "error": "Usuario o contraseña incorrectos."}, 401)
+                return
+            cookie_val = crear_sesion(u)
+            self._send_json_with_cookie({
+                "ok": True,
+                "user": {"user_id": u["id"], "username": u["username"], "is_admin": bool(u.get("is_admin", False))}
+            }, cookie_val)
+            return
+
+        if path == '/api/auth/logout':
+            destruir_sesion_desde_headers(self.headers)
+            raw = json.dumps({"ok": True}).encode('utf-8')
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", "coleccion_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        sess = obtener_sesion_desde_headers(self.headers)
+        if not sess:
+            self._send_json({"error": "No autorizado"}, 401)
+            return
+
+        uid = sess["user_id"]
+
+        if path == '/api/usuarios':
+            if not sess.get("is_admin"):
+                self._send_json({"ok": False, "error": "Acceso denegado"}, 403)
+                return
+            username = (data.get("username") or "").strip()
+            password = data.get("password") or ""
+            is_admin = bool(data.get("is_admin", False))
+            if not username or not password:
+                self._send_json({"ok": False, "error": "Usuario y contraseña obligatorios."}, 400)
+                return
+            udata = cargar_usuarios_cifrados()
+            if any(x["username"].lower() == username.lower() for x in udata.get("users", [])):
+                self._send_json({"ok": False, "error": "Ese nombre de usuario ya existe."}, 400)
+                return
+            salt_hex, pw_hash = hash_password(password)
+            new_u = {
+                "id": udata.get("next_id", 1),
+                "username": username,
+                "salt": salt_hex,
+                "password_hash": pw_hash,
+                "is_admin": is_admin
+            }
+            udata["next_id"] = new_u["id"] + 1
+            udata["users"].append(new_u)
+            guardar_usuarios_cifrados(udata)
+            self._send_json({"ok": True})
+
+        elif path == '/api/usuarios/privilegios':
+            if not sess.get("is_admin"):
+                self._send_json({"ok": False, "error": "Acceso denegado"}, 403)
+                return
+            target_id = data.get("id")
+            make_admin = bool(data.get("is_admin", False))
+            udata = cargar_usuarios_cifrados()
+            for u in udata.get("users", []):
+                if u["id"] == target_id:
+                    u["is_admin"] = make_admin
+                    break
+            guardar_usuarios_cifrados(udata)
+            for s in SESSIONS.values():
+                if s.get("user_id") == target_id:
+                    s["is_admin"] = make_admin
+            self._send_json({"ok": True})
+
+        elif path == '/api/usuarios/eliminar':
+            if not sess.get("is_admin"):
+                self._send_json({"ok": False, "error": "Acceso denegado"}, 403)
+                return
+            target_id = data.get("id")
+            if target_id == uid:
+                self._send_json({"ok": False, "error": "No puedes eliminar tu propio usuario activo."}, 400)
+                return
+            udata = cargar_usuarios_cifrados()
+            udata["users"] = [u for u in udata.get("users", []) if u["id"] != target_id]
+            guardar_usuarios_cifrados(udata)
+            conn = sqlite3.connect(DB_FILE)
+            c = conn.cursor()
+            c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE user_id = ?", (target_id,))
+            rows = c.fetchall()
+            c.execute("DELETE FROM juegos WHERE user_id = ?", (target_id,))
+            conn.commit()
+            for r_img, r_tic in rows:
+                eliminar_archivo_huerfano(r_img, "imagen_url")
+                eliminar_archivo_huerfano(r_tic, "ticket_archivo")
+            conn.close()
+            self._send_json({"ok": True})
+
+        elif path == '/api/buscar_portada':
             res = buscar_portadas_online(data.get("titulo", ""), data.get("barcode", ""))
             self._send_json(res)
 
@@ -1308,10 +1896,13 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
 
             img_ant, ticket_ant = "", ""
             if j_id:
-                c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE id = ?", (j_id,))
+                c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE id = ? AND user_id = ?", (j_id, uid))
                 row = c.fetchone()
-                if row:
-                    img_ant, ticket_ant = row[0] or "", row[1] or ""
+                if not row:
+                    conn.close()
+                    self._send_json({"ok": False, "error": "Juego no encontrado"}, 404)
+                    return
+                img_ant, ticket_ant = row[0] or "", row[1] or ""
 
             if data.get("caratula_b64"):
                 imagen_final = guardar_base64_local(data["caratula_b64"], CARATULAS_DIR, data.get("caratula_nombre", "cover.jpg"))
@@ -1352,12 +1943,12 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
 
             if j_id:
                 c.execute("""UPDATE juegos SET titulo=?, plataforma=?, edicion=?, codigo=?, codigo_barras=?, 
-                             tienda_ticket=?, ticket_archivo=?, completo=?, precio=?, imagen_url=?, discos=?, tipo_caja=? WHERE id=?""",
-                          vals + (j_id,))
+                             tienda_ticket=?, ticket_archivo=?, completo=?, precio=?, imagen_url=?, discos=?, tipo_caja=? WHERE id=? AND user_id=?""",
+                          vals + (j_id, uid))
             else:
                 c.execute("""INSERT INTO juegos (titulo, plataforma, edicion, codigo, codigo_barras, tienda_ticket, 
-                             ticket_archivo, completo, precio, imagen_url, discos, tipo_caja) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                          vals)
+                             ticket_archivo, completo, precio, imagen_url, discos, tipo_caja, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          vals + (uid,))
 
             conn.commit()
             conn.close()
@@ -1367,13 +1958,16 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
             j_id = data.get("id")
             conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
-            c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE id = ?", (j_id,))
+            c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE id = ? AND user_id = ?", (j_id, uid))
             row = c.fetchone()
-            if row:
-                eliminar_archivo_huerfano(row[0], "imagen_url")
-                eliminar_archivo_huerfano(row[1], "ticket_archivo")
-            c.execute("DELETE FROM juegos WHERE id = ?", (j_id,))
+            if not row:
+                conn.close()
+                self._send_json({"ok": False, "error": "Juego no encontrado"}, 404)
+                return
+            c.execute("DELETE FROM juegos WHERE id = ? AND user_id = ?", (j_id, uid))
             conn.commit()
+            eliminar_archivo_huerfano(row[0], "imagen_url")
+            eliminar_archivo_huerfano(row[1], "ticket_archivo")
             conn.close()
             self._send_json({"ok": True})
 
@@ -1383,8 +1977,52 @@ class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
                 _, encoded = b64.split(",", 1)
                 raw_zip = base64.b64decode(encoded)
                 with zipfile.ZipFile(io.BytesIO(raw_zip), 'r') as zipf:
-                    zipf.extractall(BASE_DIR)
-                init_db()
+                    names = zipf.namelist()
+                    if "juegos_usuario.json" in names:
+                        juegos_imp = json.loads(zipf.read("juegos_usuario.json").decode("utf-8"))
+                        conn = sqlite3.connect(DB_FILE)
+                        c = conn.cursor()
+                        c.execute("SELECT imagen_url, ticket_archivo FROM juegos WHERE user_id = ?", (uid,))
+                        prev_files = c.fetchall()
+                        c.execute("DELETE FROM juegos WHERE user_id = ?", (uid,))
+                        for p_img, p_tic in prev_files:
+                            eliminar_archivo_huerfano(p_img, "imagen_url")
+                            eliminar_archivo_huerfano(p_tic, "ticket_archivo")
+                        for name in names:
+                            if name.startswith("caratulas/") or name.startswith("tickets/"):
+                                target_dir = CARATULAS_DIR if name.startswith("caratulas/") else TICKETS_DIR
+                                fname = os.path.basename(name)
+                                if fname:
+                                    with open(os.path.join(target_dir, fname), "wb") as out_f:
+                                        out_f.write(zipf.read(name))
+                        for g in juegos_imp:
+                            c.execute("""INSERT INTO juegos (titulo, plataforma, edicion, codigo, codigo_barras, tienda_ticket, 
+                                         ticket_archivo, completo, precio, imagen_url, discos, tipo_caja, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                      (
+                                          g.get("titulo"),
+                                          g.get("plataforma"),
+                                          g.get("edicion"),
+                                          g.get("codigo"),
+                                          g.get("codigo_barras"),
+                                          g.get("tienda_ticket"),
+                                          g.get("ticket_archivo"),
+                                          g.get("completo", 0),
+                                          g.get("precio", 0),
+                                          g.get("imagen_url", ""),
+                                          g.get("discos"),
+                                          g.get("tipo_caja"),
+                                          uid
+                                      ))
+                        conn.commit()
+                        conn.close()
+                    else:
+                        zipf.extractall(BASE_DIR)
+                        init_db()
+                        conn = sqlite3.connect(DB_FILE)
+                        c = conn.cursor()
+                        c.execute("UPDATE juegos SET user_id = ? WHERE user_id IS NULL", (uid,))
+                        conn.commit()
+                        conn.close()
                 self._send_json({"ok": True})
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, 400)
