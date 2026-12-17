@@ -1,6 +1,6 @@
 import py_compile, tempfile, shutil, os, importlib.util, base64, hashlib, hmac, struct, time
 
-with open("app_7.py", "r", encoding="utf-8") as f:
+with open("app.py", "r", encoding="utf-8") as f:
     src = f.read()
 
 # Verify existing pieces
@@ -936,15 +936,15 @@ new_handler = """class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
 assert old_handler in src
 src = src.replace(old_handler, new_handler, 1)
 
-with open("app_7.py", "w", encoding="utf-8") as f:
+with open("app.py", "w", encoding="utf-8") as f:
     f.write(src)
 
-py_compile.compile("app_7.py", doraise=True)
+py_compile.compile("app.py", doraise=True)
 
 tmp_dir = tempfile.mkdtemp(prefix="test_mfa_")
 try:
     os.environ["DATA_DIR"] = tmp_dir
-    spec = importlib.util.spec_from_file_location("app_7", "app_7.py")
+    spec = importlib.util.spec_from_file_location("app_7", "app.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.init_db()
