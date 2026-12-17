@@ -553,7 +553,11 @@ HTML_APP = """<!DOCTYPE html>
     <h2>Escanear Código de Barras</h2>
     <div id="reader"></div>
     <div id="scanner-estado" style="margin-top: 10px; font-size: 12px; color: var(--accent-cyan);">Apunta la cámara al código de barras...</div>
-    <button type="button" class="btn btn-red" style="margin-top: 12px;" onclick="cerrarScanner()">Cancelar</button>
+    <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: center;">
+      <button type="button" class="btn btn-cyan" onclick="document.getElementById('file-scanner').click()">📸 Hacer foto al código</button>
+      <input type="file" id="file-scanner" accept="image/*" capture="environment" style="display:none" onchange="escanearDesdeFoto(this)">
+      <button type="button" class="btn btn-red" onclick="cerrarScanner()">Cancelar</button>
+    </div>
   </div>
 </div>
 
@@ -1087,6 +1091,37 @@ function cerrarModal(id) { document.getElementById(id).classList.remove('active'
 let html5QrCode = null;
 let scannerDestino = 'form';
 
+function aplicarCodigoEscaneado(decodedText) {
+  if (scannerDestino === 'buscar') {
+    document.getElementById('input-buscar').value = decodedText;
+    filtrarJuegos();
+  } else {
+    document.getElementById('f-barras').value = decodedText;
+  }
+  cerrarScanner();
+}
+
+function escanearDesdeFoto(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const estado = document.getElementById('scanner-estado');
+  estado.textContent = "Leyendo código de barras de la foto...";
+  if (!html5QrCode) {
+    html5QrCode = new Html5Qrcode("reader");
+  }
+  html5QrCode.scanFile(file, true)
+    .then(decodedText => {
+      aplicarCodigoEscaneado(decodedText);
+    })
+    .catch(err => {
+      estado.textContent = "No se detectó ningún código en la foto. Inténtalo de nuevo más cerca y bien enfocado.";
+      console.error(err);
+    })
+    .finally(() => {
+      input.value = "";
+    });
+}
+
 function abrirScanner(destino) {
   scannerDestino = destino;
   const estado = document.getElementById('scanner-estado');
@@ -1094,30 +1129,30 @@ function abrirScanner(destino) {
     alert("No se pudo cargar el lector de códigos de barras. Verifica tu conexión a internet.");
     return;
   }
-  estado.textContent = "Iniciando cámara...";
   abrirModal('modal-scanner');
 
   if (!html5QrCode) {
     html5QrCode = new Html5Qrcode("reader");
   }
 
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    estado.textContent = "Tu navegador bloquea la cámara en directo por usar HTTP. Pulsa '📸 Hacer foto al código' para escanearlo igualmente.";
+    return;
+  }
+
+  estado.textContent = "Iniciando cámara...";
+
   html5QrCode.start(
     { facingMode: "environment" },
     { fps: 10, qrbox: { width: 260, height: 150 } },
     (decodedText) => {
-      if (scannerDestino === 'buscar') {
-        document.getElementById('input-buscar').value = decodedText;
-        filtrarJuegos();
-      } else {
-        document.getElementById('f-barras').value = decodedText;
-      }
-      cerrarScanner();
+      aplicarCodigoEscaneado(decodedText);
     },
     () => {}
   ).then(() => {
     estado.textContent = "Apunta la cámara al código de barras...";
   }).catch((err) => {
-    estado.textContent = "No se pudo acceder a la cámara. Asegúrate de dar permisos y usar HTTPS o localhost.";
+    estado.textContent = "No se pudo abrir la cámara en directo. Pulsa '📸 Hacer foto al código' para escanearlo.";
     console.error(err);
   });
 }
