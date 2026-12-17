@@ -177,6 +177,7 @@ HTML_APP = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Colección de Juegos</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
   :root {
     --bg-main: #1e1e2e;
@@ -262,6 +263,12 @@ HTML_APP = """<!DOCTYPE html>
   .foto-modal-box img { max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 8px; box-shadow: 0 12px 35px rgba(0, 0, 0, 0.8); background: var(--bg-main); }
   .foto-modal-close { position: fixed; top: 16px; right: 20px; background: rgba(40, 42, 54, 0.85); border: 1px solid var(--bg-input); border-radius: 50%; width: 38px; height: 38px; color: #fff; font-size: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 210; }
   .foto-modal-close:hover { background: var(--accent-red); }
+
+  #modal-scanner { z-index: 250; background: rgba(0, 0, 0, 0.85); }
+  #reader { width: 100%; max-width: 480px; margin: 0 auto; border-radius: 6px; overflow: hidden; background: #000; }
+  .btn-cam { background: var(--bg-input); color: #fff; border: 1px solid #6272a4; border-radius: 4px; padding: 6px 9px; font-size: 14px; cursor: pointer; flex-shrink: 0; line-height: 1; }
+  .btn-cam:hover { background: var(--accent-purple); color: #282a36; }
+  .btn-cam:disabled { opacity: 0.4; cursor: not-allowed; }
 
   /* Estilos adaptativos para móviles y tablets */
   @media (max-width: 1024px), (pointer: coarse) {
@@ -415,6 +422,7 @@ HTML_APP = """<!DOCTYPE html>
     </label>
     <span>🔍 Buscar:</span>
     <input type="text" id="input-buscar" placeholder="Texto o código de barras..." oninput="filtrarJuegos()">
+    <button type="button" class="btn-cam" title="Escanear código de barras" onclick="abrirScanner('buscar')">📷</button>
   </div>
 </header>
 
@@ -465,7 +473,10 @@ HTML_APP = """<!DOCTYPE html>
         </div>
         <div class="form-group">
           <label>Código de barras (Opcional):</label>
-          <input type="text" id="f-barras">
+          <div class="row-inline">
+            <input type="text" id="f-barras">
+            <button type="button" id="btn-cam-barras" class="btn-cam" title="Escanear código de barras" onclick="abrirScanner('form')">📷</button>
+          </div>
         </div>
         <div class="form-group">
           <label>Precio Pagado (€):</label>
@@ -533,6 +544,16 @@ HTML_APP = """<!DOCTYPE html>
   <button class="foto-modal-close" onclick="cerrarModal('modal-foto')">✕</button>
   <div class="foto-modal-box">
     <img id="foto-ampliada" src="" alt="Carátula ampliada">
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-scanner" onclick="if(event.target === this) cerrarScanner()">
+  <div class="modal" style="max-width: 520px; text-align: center;">
+    <button class="modal-close" onclick="cerrarScanner()">✕</button>
+    <h2>Escanear Código de Barras</h2>
+    <div id="reader"></div>
+    <div id="scanner-estado" style="margin-top: 10px; font-size: 12px; color: var(--accent-cyan);">Apunta la cámara al código de barras...</div>
+    <button type="button" class="btn btn-red" style="margin-top: 12px;" onclick="cerrarScanner()">Cancelar</button>
   </div>
 </div>
 
@@ -875,6 +896,7 @@ function actualizarCamposEdicion() {
     plat.value = ""; plat.disabled = true;
     cod.value = ""; cod.disabled = true;
     bar.value = ""; bar.disabled = true;
+    const btnCam = document.getElementById('btn-cam-barras'); if (btnCam) btnCam.disabled = true;
     caja.value = "Steelbook"; caja.disabled = true;
     lbl.textContent = "Nº de Discos:";
     selPila.style.display = "none"; selPila.value = ""; selPila.disabled = true;
@@ -889,11 +911,13 @@ function actualizarCamposEdicion() {
       plat.disabled = false;
       cod.disabled = false;
       bar.disabled = false;
+      const btnCam = document.getElementById('btn-cam-barras'); if (btnCam) btnCam.disabled = false;
     } else {
       chk.disabled = false;
       plat.disabled = false;
       cod.disabled = false;
       bar.disabled = false;
+      const btnCam = document.getElementById('btn-cam-barras'); if (btnCam) btnCam.disabled = false;
     }
     actualizarCamposPlataforma();
   }
@@ -1060,8 +1084,61 @@ function ampliarFoto(src) {
 function abrirModal(id) { document.getElementById(id).classList.add('active'); }
 function cerrarModal(id) { document.getElementById(id).classList.remove('active'); }
 
+let html5QrCode = null;
+let scannerDestino = 'form';
+
+function abrirScanner(destino) {
+  scannerDestino = destino;
+  const estado = document.getElementById('scanner-estado');
+  if (typeof Html5Qrcode === 'undefined') {
+    alert("No se pudo cargar el lector de códigos de barras. Verifica tu conexión a internet.");
+    return;
+  }
+  estado.textContent = "Iniciando cámara...";
+  abrirModal('modal-scanner');
+
+  if (!html5QrCode) {
+    html5QrCode = new Html5Qrcode("reader");
+  }
+
+  html5QrCode.start(
+    { facingMode: "environment" },
+    { fps: 10, qrbox: { width: 260, height: 150 } },
+    (decodedText) => {
+      if (scannerDestino === 'buscar') {
+        document.getElementById('input-buscar').value = decodedText;
+        filtrarJuegos();
+      } else {
+        document.getElementById('f-barras').value = decodedText;
+      }
+      cerrarScanner();
+    },
+    () => {}
+  ).then(() => {
+    estado.textContent = "Apunta la cámara al código de barras...";
+  }).catch((err) => {
+    estado.textContent = "No se pudo acceder a la cámara. Asegúrate de dar permisos y usar HTTPS o localhost.";
+    console.error(err);
+  });
+}
+
+function cerrarScanner() {
+  if (html5QrCode) {
+    try {
+      if (html5QrCode.isScanning) {
+        html5QrCode.stop().catch(() => {});
+      }
+    } catch (e) {}
+  }
+  cerrarModal('modal-scanner');
+}
+
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (document.getElementById('modal-scanner').classList.contains('active')) {
+      cerrarScanner();
+      return;
+    }
     if (document.getElementById('modal-foto').classList.contains('active')) {
       cerrarModal('modal-foto');
       return;
