@@ -17,17 +17,24 @@ import secrets
 import hmac
 import time
 from http import cookies
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+try:
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    HAS_CRYPTOGRAPHY = True
+except ImportError:
+    HAS_CRYPTOGRAPHY = False
 
 BASE_DIR = os.environ.get("DATA_DIR", os.path.dirname(os.path.abspath(__file__)))
 DB_FILE = os.path.join(BASE_DIR, "juegos_coleccion.db")
 CARATULAS_DIR = os.path.join(BASE_DIR, "caratulas")
 TICKETS_DIR = os.path.join(BASE_DIR, "tickets")
 
-os.makedirs(CARATULAS_DIR, exist_ok=True)
-os.makedirs(TICKETS_DIR, exist_ok=True)
+try:
+    os.makedirs(CARATULAS_DIR, exist_ok=True)
+    os.makedirs(TICKETS_DIR, exist_ok=True)
+except Exception:
+    pass
 
 HEADERS_WEB = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -43,32 +50,79 @@ SESSION_SECRET_FILE = os.path.join(BASE_DIR, ".session.secret")
 SESSIONS = {}
 SESSION_TTL = 60 * 60 * 24 * 7
 
+_MEM_KEYS = {}
+
 def _get_or_create_key_bytes(path_file, length=32):
-    if os.path.exists(path_file):
-        with open(path_file, "rb") as f:
-            data = f.read()
-            if len(data) >= length:
-                return data[:length]
-    raw = secrets.token_bytes(length)
-    with open(path_file, "wb") as f:
-        f.write(raw)
+    if path_file in _MEM_KEYS:
+        return _MEM_KEYS[path_file]
     try:
-        os.chmod(path_file, 0o600)
+        if os.path.exists(path_file):
+            with open(path_file, "rb") as f:
+                data = f.read()
+                if len(data) >= length:
+                    _MEM_KEYS[path_file] = data[:length]
+                    return data[:length]
     except Exception:
         pass
+    raw = secrets.token_bytes(length)
+    try:
+        os.makedirs(os.path.dirname(path_file), exist_ok=True)
+        with open(path_file, "wb") as f:
+            f.write(raw)
+        try:
+            os.chmod(path_file, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    _MEM_KEYS[path_file] = raw
     return raw
+
+class _FallbackCipher:
+    def __init__(self, key_bytes):
+        self.key_bytes = key_bytes
+
+    def _xor_stream(self, data_bytes, nonce_bytes):
+        out = bytearray()
+        counter = 0
+        while len(out) < len(data_bytes):
+            block = hashlib.sha256(self.key_bytes + nonce_bytes + counter.to_bytes(8, "big")).digest()
+            out.extend(block)
+            counter += 1
+        return bytes(out[:len(data_bytes)])
+
+    def encrypt(self, plain_bytes):
+        nonce = secrets.token_bytes(16)
+        ct = self._xor_stream(plain_bytes, nonce)
+        mac = hmac.new(self.key_bytes, b"FB1:" + nonce + ct, hashlib.sha256).digest()
+        return b"FB1:" + nonce + ct + mac
+
+    def decrypt(self, token_bytes):
+        if not token_bytes.startswith(b"FB1:") or len(token_bytes) < 4 + 16 + 32:
+            raise ValueError("Token cifrado inválido")
+        body = token_bytes[4:-32]
+        mac = token_bytes[-32:]
+        expected_mac = hmac.new(self.key_bytes, b"FB1:" + body, hashlib.sha256).digest()
+        if not hmac.compare_digest(mac, expected_mac):
+            raise ValueError("Firma HMAC inválida")
+        nonce = body[:16]
+        ct = body[16:]
+        return self._xor_stream(ct, nonce)
 
 def _get_fernet():
     master = _get_or_create_key_bytes(KEY_FILE, 32)
     salt = b"coleccion_juegos_usuarios_salt_v1"
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=salt,
-        iterations=200000,
-    )
-    key = base64.urlsafe_b64encode(kdf.derive(master))
-    return Fernet(key)
+    if HAS_CRYPTOGRAPHY:
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=salt,
+            iterations=200000,
+        )
+        key = base64.urlsafe_b64encode(kdf.derive(master))
+        return Fernet(key)
+    derived = hashlib.pbkdf2_hmac("sha256", master, salt, 200000, dklen=32)
+    return _FallbackCipher(derived)
 
 def _get_session_secret():
     return _get_or_create_key_bytes(SESSION_SECRET_FILE, 32)
@@ -94,10 +148,14 @@ def guardar_usuarios_cifrados(data):
     fernet = _get_fernet()
     plain = json.dumps(data, ensure_ascii=False).encode("utf-8")
     token = fernet.encrypt(plain)
-    with open(USUARIOS_ENC_FILE, "wb") as f:
-        f.write(token)
     try:
-        os.chmod(USUARIOS_ENC_FILE, 0o600)
+        os.makedirs(os.path.dirname(USUARIOS_ENC_FILE), exist_ok=True)
+        with open(USUARIOS_ENC_FILE, "wb") as f:
+            f.write(token)
+        try:
+            os.chmod(USUARIOS_ENC_FILE, 0o600)
+        except Exception:
+            pass
     except Exception:
         pass
 
