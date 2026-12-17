@@ -177,7 +177,7 @@ HTML_APP = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Colección de Juegos</title>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <style>
   :root {
     --bg-main: #1e1e2e;
@@ -264,8 +264,15 @@ HTML_APP = """<!DOCTYPE html>
   .foto-modal-close { position: fixed; top: 16px; right: 20px; background: rgba(40, 42, 54, 0.85); border: 1px solid var(--bg-input); border-radius: 50%; width: 38px; height: 38px; color: #fff; font-size: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 210; }
   .foto-modal-close:hover { background: var(--accent-red); }
 
-  #modal-scanner { z-index: 250; background: rgba(0, 0, 0, 0.85); }
-  #reader { width: 100%; max-width: 480px; margin: 0 auto; border-radius: 6px; overflow: hidden; background: #000; }
+  #modal-scanner { z-index: 250; background: rgba(0, 0, 0, 0.88); }
+  .scanner-box { position: relative; width: 100%; max-width: 480px; height: 280px; margin: 0 auto; border-radius: 8px; overflow: hidden; background: #000; border: 2px solid var(--bg-input); }
+  #scanner-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .scanner-laser { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: #ff1744; box-shadow: 0 0 8px 2px rgba(255, 23, 68, 0.85); transform: translateY(-50%); pointer-events: none; z-index: 5; animation: laserPulse 1.4s ease-in-out infinite; }
+  .scanner-frame { position: absolute; left: 8%; right: 8%; top: 22%; bottom: 22%; border: 2px solid rgba(255, 255, 255, 0.35); border-radius: 6px; pointer-events: none; z-index: 4; }
+  @keyframes laserPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
   .btn-cam { background: var(--bg-input); color: #fff; border: 1px solid #6272a4; border-radius: 4px; padding: 6px 9px; font-size: 14px; cursor: pointer; flex-shrink: 0; line-height: 1; }
   .btn-cam:hover { background: var(--accent-purple); color: #282a36; }
   .btn-cam:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -551,13 +558,13 @@ HTML_APP = """<!DOCTYPE html>
   <div class="modal" style="max-width: 520px; text-align: center;">
     <button class="modal-close" onclick="cerrarScanner()">✕</button>
     <h2>Escanear Código de Barras</h2>
-    <div id="reader"></div>
-    <div id="scanner-estado" style="margin-top: 10px; font-size: 12px; color: var(--accent-cyan);">Apunta la cámara al código de barras...</div>
-    <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: center;">
-      <button type="button" class="btn btn-cyan" onclick="document.getElementById('file-scanner').click()">📸 Hacer foto al código</button>
-      <input type="file" id="file-scanner" accept="image/*" capture="environment" style="display:none" onchange="escanearDesdeFoto(this)">
-      <button type="button" class="btn btn-red" onclick="cerrarScanner()">Cancelar</button>
+    <div class="scanner-box">
+      <video id="scanner-video" autoplay muted playsinline></video>
+      <div class="scanner-frame"></div>
+      <div class="scanner-laser"></div>
     </div>
+    <div id="scanner-estado" style="margin-top: 10px; font-size: 12px; color: var(--accent-cyan);">Alinea el código de barras con la línea roja...</div>
+    <button type="button" class="btn btn-red" style="margin-top: 12px;" onclick="cerrarScanner()">Cancelar</button>
   </div>
 </div>
 
@@ -1088,10 +1095,13 @@ function ampliarFoto(src) {
 function abrirModal(id) { document.getElementById(id).classList.add('active'); }
 function cerrarModal(id) { document.getElementById(id).classList.remove('active'); }
 
-let html5QrCode = null;
+let zxingReader = null;
 let scannerDestino = 'form';
+let scannerActivo = false;
 
 function aplicarCodigoEscaneado(decodedText) {
+  if (!scannerActivo) return;
+  scannerActivo = false;
   if (scannerDestino === 'buscar') {
     document.getElementById('input-buscar').value = decodedText;
     filtrarJuegos();
@@ -1101,68 +1111,77 @@ function aplicarCodigoEscaneado(decodedText) {
   cerrarScanner();
 }
 
-function escanearDesdeFoto(input) {
-  const file = input.files[0];
-  if (!file) return;
-  const estado = document.getElementById('scanner-estado');
-  estado.textContent = "Leyendo código de barras de la foto...";
-  if (!html5QrCode) {
-    html5QrCode = new Html5Qrcode("reader");
-  }
-  html5QrCode.scanFile(file, true)
-    .then(decodedText => {
-      aplicarCodigoEscaneado(decodedText);
-    })
-    .catch(err => {
-      estado.textContent = "No se detectó ningún código en la foto. Inténtalo de nuevo más cerca y bien enfocado.";
-      console.error(err);
-    })
-    .finally(() => {
-      input.value = "";
-    });
-}
-
-function abrirScanner(destino) {
+async function abrirScanner(destino) {
   scannerDestino = destino;
+  scannerActivo = true;
   const estado = document.getElementById('scanner-estado');
-  if (typeof Html5Qrcode === 'undefined') {
+  const videoEl = document.getElementById('scanner-video');
+
+  if (typeof ZXing === 'undefined' || !ZXing.BrowserMultiFormatReader) {
     alert("No se pudo cargar el lector de códigos de barras. Verifica tu conexión a internet.");
     return;
   }
+
   abrirModal('modal-scanner');
 
-  if (!html5QrCode) {
-    html5QrCode = new Html5Qrcode("reader");
-  }
-
-  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    estado.textContent = "Tu navegador bloquea la cámara en directo por usar HTTP. Pulsa '📸 Hacer foto al código' para escanearlo igualmente.";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    estado.textContent = "No se puede acceder a la cámara en este contexto (requiere HTTPS o localhost y permisos de cámara).";
     return;
   }
 
   estado.textContent = "Iniciando cámara...";
 
-  html5QrCode.start(
-    { facingMode: "environment" },
-    { fps: 10, qrbox: { width: 260, height: 150 } },
-    (decodedText) => {
-      aplicarCodigoEscaneado(decodedText);
-    },
-    () => {}
-  ).then(() => {
-    estado.textContent = "Apunta la cámara al código de barras...";
-  }).catch((err) => {
-    estado.textContent = "No se pudo abrir la cámara en directo. Pulsa '📸 Hacer foto al código' para escanearlo.";
-    console.error(err);
-  });
+  if (!zxingReader) {
+    const hints = new Map();
+    const formats = [
+      ZXing.BarcodeFormat.EAN_13,
+      ZXing.BarcodeFormat.EAN_8,
+      ZXing.BarcodeFormat.UPC_A,
+      ZXing.BarcodeFormat.UPC_E,
+      ZXing.BarcodeFormat.CODE_128,
+      ZXing.BarcodeFormat.CODE_39,
+      ZXing.BarcodeFormat.CODE_93,
+      ZXing.BarcodeFormat.CODABAR,
+      ZXing.BarcodeFormat.ITF
+    ];
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
+    zxingReader = new ZXing.BrowserMultiFormatReader(hints, 80);
+  }
+
+  try {
+    await zxingReader.decodeFromConstraints(
+      {
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: false
+      },
+      videoEl,
+      (result, err) => {
+        if (!scannerActivo) return;
+        if (result && result.getText) {
+          aplicarCodigoEscaneado(result.getText());
+        }
+      }
+    );
+    if (scannerActivo) {
+      estado.textContent = "Alinea el código de barras con la línea roja...";
+    }
+  } catch (err) {
+    if (scannerActivo) {
+      estado.textContent = "No se pudo acceder a la cámara. Revisa los permisos del navegador y el uso de HTTPS o localhost.";
+      console.error(err);
+    }
+  }
 }
 
 function cerrarScanner() {
-  if (html5QrCode) {
+  scannerActivo = false;
+  if (zxingReader) {
     try {
-      if (html5QrCode.isScanning) {
-        html5QrCode.stop().catch(() => {});
-      }
+      zxingReader.reset();
     } catch (e) {}
   }
   cerrarModal('modal-scanner');
