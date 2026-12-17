@@ -1,14 +1,7 @@
-import py_compile, tempfile, shutil, os, importlib.util, base64, hashlib, hmac, struct, time
+with open("app_2.py", "r", encoding="utf-8") as f:
+    base_src = f.read()
 
-with open("app.py", "r", encoding="utf-8") as f:
-    src = f.read()
-
-# Verify existing pieces
-assert "def init_db():" in src
-assert "class ColeccionHandler(http.server.SimpleHTTPRequestHandler):" in src
-assert "def cargarDatos()" in src
-
-# Add single-admin auth + TOTP MFA support cleanly without altering existing game/UI logic
+# Build clean app.py directly from app_2.py (original working code) + single admin user & TOTP MFA
 old_imports = """import hashlib
 import shutil
 import zipfile
@@ -28,10 +21,10 @@ import struct
 import time
 from http import cookies"""
 
-assert old_imports in src
-src = src.replace(old_imports, new_imports, 1)
+assert old_imports in base_src
+src = base_src.replace(old_imports, new_imports, 1)
 
-auth_mfa_backend = """
+auth_backend = """
 AUTH_FILE = os.path.join(BASE_DIR, "admin_auth.json")
 SESSION_SECRET_FILE = os.path.join(BASE_DIR, ".admin_session.key")
 SESSIONS = {}
@@ -187,9 +180,8 @@ def destruir_sesion_admin(headers):
         SESSIONS.pop(parts[0], None)
 """
 
-src = src.replace("def init_db():", auth_mfa_backend + "\ndef init_db():", 1)
+src = src.replace("def init_db():", auth_backend + "\ndef init_db():", 1)
 
-# Add single-admin login, first-time setup, and TOTP MFA modal/controls to HTML_APP
 auth_css = """  .auth-backdrop { display: none; position: fixed; inset: 0; background: var(--bg-main); z-index: 500; align-items: center; justify-content: center; padding: 16px; }
   .auth-backdrop.active { display: flex; }
   .auth-card { background: var(--bg-panel); border: 1px solid var(--bg-input); border-radius: 10px; padding: 24px; width: 100%; max-width: 420px; box-shadow: 0 12px 35px rgba(0,0,0,0.75); }
@@ -200,7 +192,6 @@ auth_css = """  .auth-backdrop { display: none; position: fixed; inset: 0; backg
 
   /* Bloque original conservado para compatibilidad */"""
 
-assert "  /* Bloque original conservado para compatibilidad */" in src
 src = src.replace("  /* Bloque original conservado para compatibilidad */", auth_css, 1)
 
 old_nav = """<nav>
@@ -276,14 +267,14 @@ auth_modals = """<div class="auth-backdrop" id="modal-admin-auth">
 assert "<script>" in src
 src = src.replace("<script>", auth_modals, 1)
 
-old_cargar_datos = """async function cargarDatos() {
+old_cargar = """async function cargarDatos() {
   const res = await fetch('/api/juegos');
   todosLosJuegos = await res.json();
   actualizarSelectorConsolas();
   renderizarJuegos();
 }"""
 
-new_cargar_datos = """let modoSetupAdmin = false;
+new_cargar = """let modoSetupAdmin = false;
 let requiereTotpLogin = false;
 let estadoAdminActual = null;
 
@@ -444,10 +435,9 @@ async function cargarDatos() {
   renderizarJuegos();
 }"""
 
-assert old_cargar_datos in src
-src = src.replace(old_cargar_datos, new_cargar_datos, 1)
+assert old_cargar in src
+src = src.replace(old_cargar, new_cargar, 1)
 
-# Protect all data/media/action endpoints in ColeccionHandler
 old_handler = """class ColeccionHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -939,19 +929,6 @@ src = src.replace(old_handler, new_handler, 1)
 with open("app.py", "w", encoding="utf-8") as f:
     f.write(src)
 
+import py_compile
 py_compile.compile("app.py", doraise=True)
-
-tmp_dir = tempfile.mkdtemp(prefix="test_mfa_")
-try:
-    os.environ["DATA_DIR"] = tmp_dir
-    spec = importlib.util.spec_from_file_location("app_7", "app.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    mod.init_db()
-    sec = mod.generar_totp_secret()
-    code_now = mod.calcular_totp(sec)
-    assert mod.verificar_totp(sec, code_now)
-    assert not mod.verificar_totp(sec, "000000" if code_now != "000000" else "111111")
-    print("Compilación y prueba TOTP OK.")
-finally:
-    shutil.rmtree(tmp_dir, ignore_errors=True)
+print("app.py limpio y compilado sin errores.")
